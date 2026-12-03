@@ -328,6 +328,105 @@ async function main() {
     await ctx.close();
   }
 
+  /* BZ's night, 2026-12-02: Select All took in players Out for season; he
+     deleted them, their ids stayed in the evening's list, and a shuffle
+     seated a player with himself while the pot counted two phantom $20s.
+     Every shuffle must seat each real player exactly once. */
+  async function walkShuffle() {
+    const { ctx, page, errors } = await open('index.html', null);
+    const fail = msg => failures.push('shuffle: ' + msg);
+    const seats = () => page.evaluate(() => {
+      const g = L().activeEvening.games[activeGameIdx];
+      const teams = (g.teams || []).map(t => (t.players || []).map(p => p.id));
+      return { listed: g.playerIds.length, teams, flat: teams.flat() };
+    });
+    try {
+      await page.evaluate(() => {
+        L().players = Array.from({ length: 24 }, (_, i) =>
+          ({ id: 's' + i, name: 'Shuf' + i + ', Test', hcp: 1 + i, status: i >= 22 ? 'out' : 'regular' }));
+        confirmStartEvening();
+        selectAllPlayers(false);
+      });
+      let s = await seats();
+      if (s.listed !== 22) fail('Select All took ' + s.listed + ' players; 22 are playing and 2 are Out');
+      await page.click('#out-section [data-action="toggle-out-section"]').catch(() => {});
+      await page.evaluate(() => toggleGamePlayer('s22'));
+      s = await seats();
+      if (s.listed !== 22) fail('an Out for season player could be tapped in');
+      // Two deleted players' ids left in the list, as on the night.
+      await page.evaluate(() => {
+        L().activeEvening.games[activeGameIdx].playerIds.push('deleted-1', 'deleted-2');
+        renderEvening();
+      });
+      await page.click('#ts-2', { force: true });
+      const picked = await page.evaluate(() => L().activeEvening.games[activeGameIdx].pendingSize);
+      if (picked !== 2) fail('2-Man could not be picked with 22 playing and 2 deleted ids listed');
+      await page.evaluate(() => generateGame());
+      const out = new Set(['s22', 's23', 'deleted-1', 'deleted-2']);
+      for (let i = 0; i < 25; i++) {
+        if (i) await page.evaluate(() => reshuffleGame());
+        s = await seats();
+        if (s.flat.length !== 22 || new Set(s.flat).size !== 22) {
+          fail('deal ' + (i + 1) + ' seated ' + s.flat.length + ' places for ' + new Set(s.flat).size + ' players');
+          break;
+        }
+        if (s.teams.some(t => t.length !== new Set(t).size)) { fail('deal ' + (i + 1) + ' paired a player with himself'); break; }
+        if (s.flat.some(id => out.has(id))) { fail('deal ' + (i + 1) + ' seated an Out or deleted player'); break; }
+      }
+      const pot = await page.evaluate(() => {
+        const g = L().activeEvening.games[activeGameIdx];
+        finalizeWinner(0);
+        return { pot: g.pot, listed: g.playerIds.length };
+      });
+      if (pot.pot !== 20 * 22) fail('pot ' + pot.pot + ' for 22 players at $20; expected 440');
+      if (pot.listed !== 22) fail('the saved list holds ' + pot.listed + ' ids for 22 players');
+    } catch (e) {
+      fail('could not drive the shuffle: ' + e.message.split('\n')[0]);
+    }
+    // Its own block, so it runs even when the case above has failed.
+    try {
+      let s;
+      // The night's exact shape: 22 ids listed, 21 real - one player deleted
+      // the old way, his id left behind. An even list, an odd table.
+      await page.evaluate(() => {
+        L().activeEvening = null;
+        L().players = Array.from({ length: 22 }, (_, i) =>
+          ({ id: 'o' + i, name: 'Odd' + i + ', Test', hcp: 1 + i, status: 'regular' }));
+        confirmStartEvening();
+        selectAllPlayers(false);
+        L().players = L().players.filter(p => p.id !== 'o0');
+        renderEvening();
+      });
+      const two = await page.evaluate(() => {
+        const g = L().activeEvening.games[activeGameIdx];
+        const b = document.getElementById('ts-2');
+        g.pendingSize = 2;
+        generateGame();
+        return { off: !b || b.disabled || b.style.pointerEvents === 'none', teams: (g.teams || []).length };
+      });
+      if (!two.off) fail('2-Man was offered for 21 real players behind 22 listed ids');
+      if (two.teams) fail('Generate dealt 2-man for 21 real players');
+      await page.evaluate(() => { setTeamSize(3); generateGame(); });
+      for (let i = 0; i < 25; i++) {
+        if (i) await page.evaluate(() => reshuffleGame());
+        s = await seats();
+        if (s.flat.length !== 21 || new Set(s.flat).size !== 21 || s.flat.includes('o0')) {
+          fail('odd night, deal ' + (i + 1) + ': ' + s.flat.length + ' places for ' + new Set(s.flat).size + ' players'
+               + (s.flat.includes('o0') ? ', the deleted player seated' : ''));
+          break;
+        }
+        if (s.teams.some(t => t.length !== new Set(t).size)) { fail('odd night, deal ' + (i + 1) + ' paired a player with himself'); break; }
+      }
+    } catch (e) {
+      fail('could not drive the odd night: ' + e.message.split('\n')[0]);
+    }
+    errors.forEach(e => fail(e));
+    const ok = !failures.some(f => f.startsWith('shuffle'));
+    console.log('  ' + (ok ? '✓' : '✗') + ' shuffle: 25 deals seat 22 players once each - no Out, no deleted id, no one with himself; pot $440');
+    await ctx.close();
+  }
+
+  await walkShuffle();
   await walkSwitches();
   await walkTwoMan();
   await walkApp('player', null);

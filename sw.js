@@ -1,4 +1,4 @@
-const CACHE_NAME = 'extras-manager-v9.44';
+const CACHE_NAME = 'extras-manager-v9.45';
 const ASSETS = [
   './',
   './index.html',

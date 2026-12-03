@@ -1,6 +1,7 @@
-<!-- Extras Manager — v9.44 | Build 2026-10-22 05:55 PM ET -->
+<!-- Extras Manager — v9.45 | Build 2026-12-03 08:59 AM ET -->
 <!--
 CHANGELOG
+// v9.45  2026-12-03  Fix: a shuffle could seat players Out for season, and could pair a player with himself. Select All took in every player on the roster including those Out for season; deleting a player left his id in the evening's list, and the next game copied it; and the 2-man check counted that list while the teams were built from the roster, so two deleted ids made an even list over an odd table and one player was dealt twice. Teams, Shuffle, the 2-man count, the setup counts and the next game's list now all use one list - checked in, on the roster, not Out for season - and Generate and Shuffle save exactly who was dealt. Select All skips players Out for season, tapping one in is refused, and deleting a player or marking him Out takes him out of tonight's unsaved games. The pot is buy-in times the players seated on the teams, not the ids listed: on 2026-12-02 each pot had counted two phantom $20s.
 // v9.44  2026-10-22  Fix: in Settings, the Auto Index Update label was dark text on the dark Handicap Indexes card and could not be read, and the Refresh from GHIN button's grey text was faint on the same card. Both now use the light green the other Settings switches use.
 // v9.43  2026-10-22  Fix: with an odd number of players in (23 on the roster, all in), tapping one out to an even count left 2-Man greyed out, because a tap updated the screen without re-checking it; the other way, 2-Man picked at 22 and one tapped out let Generate put a player on two teams. The button now follows every tap, a 2-Man pick drops when the count goes odd, and Generate refuses 2-man on an odd count. Add: Settings has a Nights & RSVP card, shared on every phone. A night switched off leaves every night picker and is never opened; with one night on there is no picker at all and My League offers only that night. The last night on, or one with an evening in progress, cannot be switched off. RSVP off hides the RSVP tab, the Import RSVPs button and Start Evening's check-in, and the players' RSVP page says RSVP is off, as it does for a link to a night that is off.
 // v9.42  2026-10-03  Comment fix: the coding-rules comment in index.html now points to ..\DEV-RULES.md, the one rule book for every app, instead of the retired rules.md. No change to how the app runs.
@@ -818,8 +819,8 @@ input:focus{border-color:var(--g500)}
 // STATE
 // ══════════════════════════════════════════════════════════
 const STORE       = 'gl_v4';
-const APP_VERSION     = '9.44';
-const BUILD_TIMESTAMP = '2026-10-22 05:55 PM ET'; // Eastern Time — hard-coded, update when deploying
+const APP_VERSION     = '9.45';
+const BUILD_TIMESTAMP = '2026-12-03 08:59 AM ET'; // Eastern Time — hard-coded, update when deploying
 const VERSION_KEY = 'gl_version';
 const OLD_KEYS = ['gl_v3', 'gl_v2', 'golfleague_v2', 'golfleague_v3'];
 
@@ -1778,6 +1779,7 @@ function setPlayerStatus(pid, status) {
   if (!p) return;
   p.status = status;
   delete p.sub;
+  if (status === 'out') dropFromOpenGames(pid);
   save();
   closeStatusPopover();
   renderRoster();
@@ -1806,6 +1808,7 @@ function rosterDeletePlayer(pid) {
     () => {
       const lg = L();
       lg.players = (Array.isArray(lg.players)?lg.players:[]).filter(pl => pl.id !== pid);
+      dropFromOpenGames(pid);
       save();
       renderRoster();
       toast('Player removed');
@@ -2149,7 +2152,7 @@ function addGame() {
   // Default player list: copy last game's lineup, or empty if first
   let defaultPids = [];
   if (ev.games.length > 0) {
-    defaultPids = [...ev.games[ev.games.length - 1].playerIds];
+    defaultPids = gamePlayers(ev.games[ev.games.length - 1]).map(p => p.id);
   }
 
   ev.games.push({
@@ -2237,7 +2240,7 @@ function renderPlayerSelector(game, ev) {
   }
 
   // Build dynamic tier map from tonight's active players
-  const activePlayers = (Array.isArray(league.players)?league.players:[]).filter(p => game.playerIds.includes(p.id));
+  const activePlayers = gamePlayers(game);
   if (activePlayers.length > 0) buildTierMap(activePlayers);
 
   const prevPids = ev.games.length > 1 && activeGameIdx > 0
@@ -2248,7 +2251,7 @@ function renderPlayerSelector(game, ev) {
   const sorted = allP.filter(p => (p.status||'regular') !== 'out');
   const outPlayers = allP.filter(p => (p.status||'regular') === 'out');
   const inSet  = new Set(game.playerIds);
-  const n = game.playerIds.length;
+  const n = gamePlayers(game).length;
   const hasRsvpIns = rsvpOn() && (()=>{ const r=getRSVP(); return Object.values(r.players||{}).some(v=>v==='in'); })();
   const allSelected = sorted.length > 0 && sorted.every(p => inSet.has(p.id));
 
@@ -2334,6 +2337,11 @@ function toggleGamePlayer(pid) {
   const game = league.activeEvening && league.activeEvening.games[activeGameIdx];
   if (!game) return;
   const idx = game.playerIds.indexOf(pid);
+  const pl  = (Array.isArray(league.players)?league.players:[]).find(p => p.id === pid);
+  if (idx < 0 && pl && (pl.status || 'regular') === 'out') {
+    toast(pl.name + ' is Out for season — change it on the Roster tab to play');
+    return;
+  }
   if (idx >= 0) game.playerIds.splice(idx, 1);
   else game.playerIds.push(pid);
   refreshTwoManButton(game);
@@ -2347,19 +2355,19 @@ function toggleGamePlayer(pid) {
     const chk = row.querySelector('.ps-check');
     if (chk) chk.textContent = inGame ? '✓' : '';
   }
-  // Update player count label
+  // Update player count label - the same counts the full draw shows
+  const n = gamePlayers(game).length;
+  const playing = (Array.isArray(league.players)?league.players:[]).filter(p => (p.status||'regular') !== 'out').length;
   const label = document.querySelector('.ps-zone-label');
-  if (label) label.textContent = `Players (${game.playerIds.length} of ${league.players.length})`;
+  if (label) label.textContent = `Players (${n} of ${playing})`;
   // Update Game Setup count
   const setupCount = document.getElementById('game-setup-count');
   if (setupCount) {
-    const n = game.playerIds.length;
     setupCount.textContent = `Game Setup · ${n} player${n!==1?'s':''}`;
   }
   // Update generate button state
   const genBtn = document.getElementById('btn-generate');
   if (genBtn) {
-    const n = game.playerIds.length;
     genBtn.style.opacity = n < 2 ? '0.5' : '';
     genBtn.style.pointerEvents = n < 2 ? 'none' : '';
   }
@@ -2394,7 +2402,9 @@ function selectAllPlayers(allSelected) {
   if (allSelected) {
     game.playerIds = [];
   } else {
-    game.playerIds = (Array.isArray(league.players)?league.players:[]).map(p => p.id);
+    // Everyone playing - never a player Out for season.
+    game.playerIds = (Array.isArray(league.players)?league.players:[])
+      .filter(p => (p.status || 'regular') !== 'out').map(p => p.id);
   }
   save();
   renderEvening();
@@ -2405,12 +2415,34 @@ function selectAllPlayers(allSelected) {
 // button, the tap and Generate all ask this one function.
 function twoManAllowed(n) { return n % 2 === 0; }
 
+// Tonight's players for a game: checked in, still on the roster, and not Out
+// for season. A game's id list can outlive a player - a deleted player's id
+// stayed in it and was copied into the next game - and an Out player can sit
+// in it from Select All or an older list. Either one in the count made 2-man
+// run on an odd number and seat a player on his own team, and put a phantom
+// $20 in the pot. Teams, shuffle, the 2-man count and the pot all ask this.
+function gamePlayers(game) {
+  const roster = Array.isArray(L().players) ? L().players : [];
+  const ids = new Set((game && game.playerIds) || []);
+  return roster.filter(p => ids.has(p.id) && (p.status || 'regular') !== 'out');
+}
+
+// Takes a player out of every game not yet saved tonight - on delete, and on
+// Out for season - so the list shown matches who is playing.
+function dropFromOpenGames(pid) {
+  const ev = L().activeEvening;
+  if (!ev || !Array.isArray(ev.games)) return;
+  ev.games.forEach(g => {
+    if (!g.saved && Array.isArray(g.playerIds)) g.playerIds = g.playerIds.filter(id => id !== pid);
+  });
+}
+
 // Redraws the 2-Man button for the current count, and drops a 2-Man pick the
 // count no longer allows. A player tap updates the screen in place rather
 // than redrawing it, so without this the button kept the count it was drawn
 // with: stuck off after 13 -> 12, still on after 12 -> 11.
 function refreshTwoManButton(game) {
-  const ok  = twoManAllowed(game.playerIds.length);
+  const ok  = twoManAllowed(gamePlayers(game).length);
   const btn = document.getElementById('ts-2');
   if (!ok && game.pendingSize === 2) game.pendingSize = null;
   if (!btn) return;
@@ -2425,7 +2457,7 @@ function setTeamSize(val) {
   const game = L().activeEvening && L().activeEvening.games[activeGameIdx];
   if (!game) return;
   if (val === 2) {
-    const n = game.playerIds.length;
+    const n = gamePlayers(game).length;
     if (!twoManAllowed(n)) {
       toast(`Can't do 2-man with ${n} players — need an even number`);
       return;
@@ -2531,14 +2563,17 @@ function generateGame() {
   try {
   const game = league.activeEvening && league.activeEvening.games[activeGameIdx];
   if (!game) { return; }
-  if (game.playerIds.length < 2) { toast('Need at least 2 players'); return; }
+  const players = gamePlayers(game);
+  if (players.length < 2) { toast('Need at least 2 players'); return; }
   const sz = game.pendingSize;
   if (!sz) { toast('Pick a team size first'); return; }
-  if (sz === 2 && !twoManAllowed(game.playerIds.length)) {
-    toast(`Can't do 2-man with ${game.playerIds.length} players — need an even number`);
+  if (sz === 2 && !twoManAllowed(players.length)) {
+    toast(`Can't do 2-man with ${players.length} players — need an even number`);
     return;
   }
-  const players = (Array.isArray(league.players)?league.players:[]).filter(p => game.playerIds.includes(p.id));
+  // The list becomes exactly who was dealt, so the pot and every count after
+  // this agree with the teams.
+  game.playerIds = players.map(p => p.id);
   const numT = Math.ceil(players.length / sz);
   game.teams = makeTeams(players, sz);
   game.s1 = drawS1(numT);
@@ -2555,7 +2590,13 @@ function reshuffleGame() {
   const league = L();
   const game = league.activeEvening.games[activeGameIdx];
   if (!game || game.saved) return;
-  const players = (Array.isArray(league.players)?league.players:[]).filter(p => game.playerIds.includes(p.id));
+  const players = gamePlayers(game);
+  if (game.teamSize === 2 && !twoManAllowed(players.length)) {
+    toast(`Can't do 2-man with ${players.length} players — need an even number`);
+    return;
+  }
+  game.playerIds = players.map(p => p.id);
+  game.teamCount = Math.ceil(players.length / game.teamSize);
   game.teams   = makeTeams(players, game.teamSize);
   game.s1      = drawS1(game.teamCount);
   game.gameFmt = game.teamSize === 2 ? (Math.random() < 0.5 ? 'Alternate Shot' : 'Scramble') : (Math.random() < 0.5 ? 'Scramble' : 'Shamble');
@@ -2613,9 +2654,11 @@ function finalizeWinner(teamIdx) {
   if (!game) return;
   game.winningTeamIdx = teamIdx;
 
-  // Calculate winnings: pot = buyIn × total players, split among winning team
+  // Calculate winnings: pot = buyIn × players seated on the teams, split
+  // among the winning team. The teams are who played; the id list can carry
+  // a player deleted since (two phantom $20s on 2026-12-02).
   const buyIn   = game.buyIn || 20;
-  const pot     = buyIn * game.playerIds.length;
+  const pot     = buyIn * game.teams.reduce((s, t) => s + t.players.length, 0);
   const winTeam = game.teams[teamIdx];
   const share   = pot / winTeam.players.length;
   game.pot      = pot;

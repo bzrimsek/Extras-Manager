@@ -127,6 +127,17 @@ the walk until it is removed. It is empty.
   `applySwitches()` moves the app off a night that is off, on load and on
   every Firebase update. BZ, 2026-10-22: Wednesday only; Thursday and Other
   off.
+- **Who is playing is `gamePlayers(game)`** (v9.45): checked in, still on
+  the roster, not Out for season. Teams, shuffle, the 2-man count, the
+  setup counts and the next game's starting list all ask it, and Generate
+  and Shuffle rewrite `game.playerIds` to exactly who was dealt. A game's
+  id list can outlive a player: until v9.45 deleting one left the id
+  behind, Select All took in players Out for season, and on 2026-12-02 two
+  deleted ids made an even list over an odd table - a player was dealt
+  with himself and each pot counted two phantom $20s. The pot is now
+  buy-in × players seated on the teams. That night's record was corrected
+  by hand the next day (pots $280/$320, then games 1 and 2 swapped at BZ's
+  word, because Game 2 was really played first).
 - **2-man needs an even count** (BZ: "no odd numbers for 2-man").
   `twoManAllowed(n)` is the one door; `makeTeams(players, 2)` has no odd
   seat and puts a player on two teams. A player tap redraws in place, so
