@@ -1,5 +1,7 @@
 <!--
 CHANGELOG
+v1.6  2026-12-06 08:27 AM ET  Fix: coming back to the app overwrote newer data. Every time the app came to the foreground it wrote this device's whole copy of the league over Firebase, at the same moment it read, so RSVP answers players had given and edits another manager had made since - phones among them - were erased; and a device holding an old copy could write it before its first read landed. Coming back now only reads, unless this device has an edit Firebase does not have yet, which it sends first; nothing is written before the first read; and a read never replaces a copy holding an unsent edit. A save now sends every field this device holds but only the RSVP answers it changed itself, or the whole set when it starts a new week, resets or marks everyone, so it never erases an answer it never saw. Fix: the players' RSVP page wrote the whole league back to save one answer, erasing anything a manager saved between its read and its write. It now writes only that player's answer, and his handicap or GHIN if he changed them.
+
 v1.5  2026-10-22 05:48 PM ET  Fix: with an odd number of players in (23 on the roster, all in), tapping one out to an even count left 2-Man greyed out, because a tap updated the screen without re-checking it; the other way, 2-Man picked at 22 and one tapped out let Generate put a player on two teams. The button now follows every tap, a 2-Man pick drops when the count goes odd, and Generate refuses 2-man on an odd count. Add: Settings has a Nights & RSVP card, shared on every phone. A night switched off leaves every night picker and is never opened; with one night on there is no picker at all and My League offers only that night. The last night on, or one with an evening in progress, cannot be switched off. RSVP off hides the RSVP tab, the Import RSVPs button and Start Evening's check-in, and the players' RSVP page says RSVP is off, as it does for a link to a night that is off.
 
 v1.4  2026-10-03 03:52 PM ET  Fix: rsvp.html read and saved /state.json, which Firebase refuses since the move to bzs-golf-apps, so every RSVP link showed Unavailable; it now uses the app's own node, /bz-apps/extras-manager.json. Fix: opening Debug threw (loadAppLog().then on a function that returns nothing), so the 10s auto-refresh never started; it now refreshes, and reopening Debug no longer stacks a second timer.
@@ -93,8 +95,9 @@ const FB_BASE      = 'https://bzs-golf-apps-default-rtdb.firebaseio.com';
 // The app's own node - must match FB_URL in index.html. The old /state.json
 // answers Permission denied since the move to bzs-golf-apps (v9.10/v9.30).
 const FB_URL       = FB_BASE + '/bz-apps/extras-manager.json';
-const RSVP_VERSION = '1.5';
-const RSVP_BUILD   = '2026-10-22 05:48 PM ET';
+const NIGHTS       = ['wed', 'thu', 'other'];   // the leagues a link may name
+const RSVP_VERSION = '1.6';
+const RSVP_BUILD   = '2026-12-06 08:27 AM ET';
 const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 
 async function fetchWT(url, options = {}, ms = 10000) {
@@ -325,46 +328,42 @@ async function submitRsvp() {
   saveBtn.disabled = true;
 
   try {
-    // Read-modify-write the full state with writeKey included.
-    // Firebase rules require the writeKey in the payload — partial PATCHes fail.
-    const fresh = await fetchWT(FB_URL);
-    if (!fresh.ok) throw new Error('Could not read state');
-    const fullState = await fresh.json();
+    // Writes ONLY this player's answer, and his handicap or GHIN if he changed
+    // them - never the league. Writing the whole league back erased anything a
+    // manager's app saved between this page's read and its write.
+    if (NIGHTS.indexOf(league) < 0) throw new Error('Unknown league in this link');
+    const LG = FB_BASE + '/bz-apps/extras-manager/leagues/' + league;
+    const fresh = await fetchWT(LG + '/players.json');
+    if (!fresh.ok) throw new Error('Could not read the roster');
+    const roster = (await fresh.json()) || {};
+    // The roster is stored as a list or a keyed object; find this player's key.
+    const key = Object.keys(roster).find(k => roster[k] && roster[k].id === pid);
+    if (key === undefined) throw new Error('You are no longer on this roster');
+    const p = roster[key];
 
-    // Merge RSVP status
-    if (!fullState.leagues) fullState.leagues = {};
-    if (!fullState.leagues[league]) fullState.leagues[league] = {};
-    const lg = fullState.leagues[league];
-    if (!lg.rsvp) lg.rsvp = { date: dateStr, players: {}, sendTo: {} };
-    if (!lg.rsvp.players) lg.rsvp.players = {};
-    lg.rsvp.players[pid] = selectedStatus;
-
-    // Merge handicap if changed
-    if (!isNaN(hcpVal)) {
-      const p = (lg.players || []).find(pl => pl.id === pid);
-      if (p && hcpVal !== p.hcp) p.hcp = hcpVal;
-    }
-
-    // Merge GHIN if provided
+    const up = {};
+    up['rsvp/players/' + pid] = selectedStatus;
+    if (!isNaN(hcpVal) && hcpVal !== p.hcp) up['players/' + key + '/hcp'] = hcpVal;
     const ghinVal = (document.getElementById('ghin-input').value || '').trim().replace(/\D/g, '');
-    if (ghinVal) {
-      const p = (lg.players || []).find(pl => pl.id === pid);
-      if (p && ghinVal !== p.ghin) p.ghin = ghinVal;
-    }
+    if (ghinVal && ghinVal !== p.ghin) up['players/' + key + '/ghin'] = ghinVal;
 
-    // PUT full state back — writeKey rides along so rules pass
-    const resp = await fetchWT(FB_URL, {
-      method: 'PUT',
+    const resp = await fetchWT(LG + '.json', {
+      method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(fullState)
+      body: JSON.stringify(up)
     });
     if (!resp.ok) {
       const txt = await resp.text();
       throw new Error('HTTP ' + resp.status + ': ' + txt.substring(0, 100));
     }
 
-    // Update local state for tally display
-    state = fullState;
+    // The tally shows every answer now in Firebase, this one included.
+    const after = await fetchWT(LG + '/rsvp/players.json');
+    const answers = (after.ok && await after.json()) || {};
+    answers[pid] = selectedStatus;
+    if (state && state.leagues && state.leagues[league]) {
+      state.leagues[league].rsvp = Object.assign({}, state.leagues[league].rsvp, { players: answers });
+    }
 
     // Show success
     const card = document.getElementById('card');

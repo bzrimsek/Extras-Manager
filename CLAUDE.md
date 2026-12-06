@@ -107,9 +107,24 @@ the walk until it is removed. It is empty.
   "Unavailable". The walk's rsvp step is what keeps the two in step.
 - localStorage: state `gl_v4`, version `gl_version`, per-device prefs
   `gl_user_prefs` (`isAdmin()` reads `adminMode` there, not `S.config`).
-- Writes wait for `S.config.writeKey`, which only ever arrives from
-  Firebase; `rsvp.html` sends a read-modify-write PUT so the key rides in
-  the payload (its own comment: partial PATCHes fail the rules).
+- **Saving (v9.46).** The app sends one multi-path PATCH (`takeUpdates`):
+  every field it holds, but only the RSVP answers it changed itself
+  (`rsvpTouch`) or the whole set for a new week, a reset or mark-all
+  (`rsvpWhole`). Nothing is written before the first read lands
+  (`_fbReady`); `_unsent` is true from a `save()` until Firebase has it.
+  Coming back to the foreground only READS, unless `_unsent` - then
+  `fbStream` sends the edit first, and a read never replaces a copy holding
+  an unsent edit. Until v9.46 every return to the foreground PUT this
+  device's whole copy over Firebase, erasing RSVP answers and other
+  managers' edits made since, and a device holding an old copy could write
+  it before its first read.
+- **`rsvp.html` writes only the player's answer** (and his hcp/GHIN if he
+  changed them), as a PATCH under `/leagues/{l}`, finding his key in a
+  fresh read of the roster. Until v1.6 it read and PUT the whole node.
+- **The live rules accept a write with no writeKey** (tested 2026-12-06
+  with no-op PATCHes at the node and deeper). The writeKey is a client-side
+  check only; nothing in Firebase enforces it. The rules are the
+  `bzs-golf-apps` project's, shared with BZ's other golf apps - BZ's call.
 - `rsvp.html` has its own `RSVP_VERSION` (X.Y), `RSVP_BUILD` and
   changelog. `bump.py` steps all three, with the same entry, only when
   rsvp.html differs from the last commit.

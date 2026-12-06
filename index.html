@@ -1,6 +1,7 @@
-<!-- Extras Manager — v9.45 | Build 2026-12-03 08:59 AM ET -->
+<!-- Extras Manager — v9.46 | Build 2026-12-06 08:27 AM ET -->
 <!--
 CHANGELOG
+// v9.46  2026-12-06  Fix: coming back to the app overwrote newer data. Every time the app came to the foreground it wrote this device's whole copy of the league over Firebase, at the same moment it read, so RSVP answers players had given and edits another manager had made since - phones among them - were erased; and a device holding an old copy could write it before its first read landed. Coming back now only reads, unless this device has an edit Firebase does not have yet, which it sends first; nothing is written before the first read; and a read never replaces a copy holding an unsent edit. A save now sends every field this device holds but only the RSVP answers it changed itself, or the whole set when it starts a new week, resets or marks everyone, so it never erases an answer it never saw. Fix: the players' RSVP page wrote the whole league back to save one answer, erasing anything a manager saved between its read and its write. It now writes only that player's answer, and his handicap or GHIN if he changed them.
 // v9.45  2026-12-03  Fix: a shuffle could seat players Out for season, and could pair a player with himself. Select All took in every player on the roster including those Out for season; deleting a player left his id in the evening's list, and the next game copied it; and the 2-man check counted that list while the teams were built from the roster, so two deleted ids made an even list over an odd table and one player was dealt twice. Teams, Shuffle, the 2-man count, the setup counts and the next game's list now all use one list - checked in, on the roster, not Out for season - and Generate and Shuffle save exactly who was dealt. Select All skips players Out for season, tapping one in is refused, and deleting a player or marking him Out takes him out of tonight's unsaved games. The pot is buy-in times the players seated on the teams, not the ids listed: on 2026-12-02 each pot had counted two phantom $20s.
 // v9.44  2026-10-22  Fix: in Settings, the Auto Index Update label was dark text on the dark Handicap Indexes card and could not be read, and the Refresh from GHIN button's grey text was faint on the same card. Both now use the light green the other Settings switches use.
 // v9.43  2026-10-22  Fix: with an odd number of players in (23 on the roster, all in), tapping one out to an even count left 2-Man greyed out, because a tap updated the screen without re-checking it; the other way, 2-Man picked at 22 and one tapped out let Generate put a player on two teams. The button now follows every tap, a 2-Man pick drops when the count goes odd, and Generate refuses 2-man on an odd count. Add: Settings has a Nights & RSVP card, shared on every phone. A night switched off leaves every night picker and is never opened; with one night on there is no picker at all and My League offers only that night. The last night on, or one with an evening in progress, cannot be switched off. RSVP off hides the RSVP tab, the Import RSVPs button and Start Evening's check-in, and the players' RSVP page says RSVP is off, as it does for a link to a night that is off.
@@ -819,8 +820,8 @@ input:focus{border-color:var(--g500)}
 // STATE
 // ══════════════════════════════════════════════════════════
 const STORE       = 'gl_v4';
-const APP_VERSION     = '9.45';
-const BUILD_TIMESTAMP = '2026-12-03 08:59 AM ET'; // Eastern Time — hard-coded, update when deploying
+const APP_VERSION     = '9.46';
+const BUILD_TIMESTAMP = '2026-12-06 08:27 AM ET'; // Eastern Time — hard-coded, update when deploying
 const VERSION_KEY = 'gl_version';
 const OLD_KEYS = ['gl_v3', 'gl_v2', 'golfleague_v2', 'golfleague_v3'];
 
@@ -958,7 +959,6 @@ const FB_BASE = 'https://bzs-golf-apps-default-rtdb.firebaseio.com';
 const FB_URL  = FB_BASE + '/bz-apps/extras-manager.json';
 let _fbSaveTimer = null;
 let _fbStream    = null;
-let _lastWriteTs = 0;  // track our own writes so we don't re-render on echo
 
 function setSyncStatus(msg, color) {
   const el = document.getElementById('sync-status');
@@ -980,23 +980,70 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
   }
 }
 
+// ── What this device sends ──────────────────────────────────
+// RSVP answers that players give on rsvp.html land in Firebase on their own,
+// so a save here sends only the answers this device changed (rsvpTouch), or
+// the whole set when it starts a new week or marks everyone (rsvpWhole). A
+// save never erases an answer this device never saw.
+const _rsvpOut = { touched: {}, whole: {} };
+function rsvpTouch(pid) {
+  const k = S.activeLeague;
+  (_rsvpOut.touched[k] = _rsvpOut.touched[k] || {})[pid] = true;
+}
+function rsvpWhole() { _rsvpOut.whole[S.activeLeague] = true; }
+
+// True from a save() until Firebase has it. A device with nothing unsent only
+// ever reads; one with an edit sends it before reading (fbStream).
+let _unsent  = false;
+let _saveSeq = 0;
+
+// One multi-path update: every field this device holds, except RSVP answers
+// it did not change. Taken and cleared per send; put back if the send fails.
+function takeUpdates(data) {
+  const touched = _rsvpOut.touched, whole = _rsvpOut.whole;
+  _rsvpOut.touched = {}; _rsvpOut.whole = {};
+  const up = {};
+  Object.keys(data).forEach(k => { if (k !== 'leagues') up[k] = data[k] === undefined ? null : data[k]; });
+  Object.keys(data.leagues || {}).forEach(lk => {
+    const lg = data.leagues[lk] || {};
+    Object.keys(lg).forEach(f => { if (f !== 'rsvp') up[`leagues/${lk}/${f}`] = lg[f] === undefined ? null : lg[f]; });
+    const r = lg.rsvp || {};
+    up[`leagues/${lk}/rsvp/date`]   = r.date || '';
+    up[`leagues/${lk}/rsvp/sendTo`] = r.sendTo || {};
+    if (whole[lk]) up[`leagues/${lk}/rsvp/players`] = r.players || {};
+    else Object.keys(touched[lk] || {}).forEach(pid => {
+      up[`leagues/${lk}/rsvp/players/${pid}`] = (r.players || {})[pid] || null;
+    });
+  });
+  return { up, putBack: () => {
+    Object.keys(touched).forEach(lk => Object.assign(_rsvpOut.touched[lk] = _rsvpOut.touched[lk] || {}, touched[lk]));
+    Object.keys(whole).forEach(lk => { _rsvpOut.whole[lk] = true; });
+  } };
+}
+
 async function fbWrite(data, attempt = 0) {
+  // Never before the first read has landed: until then this device holds only
+  // what it saved last time, and sending that would overwrite newer data.
+  if (!_fbReady) { setSyncStatus('pending', 'var(--gold)'); return; }
   // Don't write until we have the real writeKey from Firebase
   if (!data.config || !data.config.writeKey) {
     setSyncStatus('pending', 'var(--gold)');
     return;
   }
   setSyncStatus('saving…', 'var(--gold)');
-  _lastWriteTs = Date.now();
+  const seq = _saveSeq;
+  const { up, putBack } = takeUpdates(data);
   try {
     const resp = await fetchWithTimeout(FB_URL, {
-      method: 'PUT',
+      method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
+      body: JSON.stringify(up)
     });
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    if (seq === _saveSeq) _unsent = false;
     setSyncStatus('synced', '#86efac');
   } catch(e) {
+    putBack();
     if (attempt < 3) {
       // Exponential backoff: 2s, 4s, 8s
       setTimeout(() => fbWrite(data, attempt + 1), 2000 * Math.pow(2, attempt));
@@ -1115,13 +1162,26 @@ function isBusy() {
   return (game.pendingSize && !game.teams) || (game.teams && !game.saved);
 }
 
-function fbStream() {
+// Reads the account and replaces this device's copy with it. A device with an
+// edit Firebase does not have yet sends that first, and keeps its own copy if
+// the send fails or a new edit lands while the read is out.
+async function fbStream() {
+  if (_fbReady && _unsent) {
+    clearTimeout(_fbSaveTimer);
+    await fbWrite(S);
+    if (_unsent) return;   // could not send: stay on this device's copy
+  }
   setSyncStatus('syncing…', 'var(--gold)');
-  fetchWithTimeout(FB_URL)
+  return fetchWithTimeout(FB_URL)
     .then(r => r && r.ok ? r.json() : null)
     .then(remote => {
+      if (_fbReady && _unsent) return;   // edited while reading: that edit goes next
       if (remote && typeof remote === 'object') {
         S = normalizeState(remote);
+        // The first read replaces whatever this device kept: nothing it held
+        // before it could see the account is sent.
+        _unsent = false;
+        _rsvpOut.touched = {}; _rsvpOut.whole = {};
         _fbReady = true;
         try { localStorage.setItem(STORE, JSON.stringify(S)); } catch(e) { toast('⚠️ Storage full — data not saved locally. Firebase sync still active.'); }
         syncAndRenderAll();
@@ -1190,6 +1250,8 @@ function L() { return S.leagues[S.activeLeague]; }
 // a Firebase PUT by DEBOUNCE_MS. Always called after any state mutation.
 function save() {
   try { localStorage.setItem(STORE, JSON.stringify(S)); } catch(e) { toast('⚠️ Storage full — data not saved locally. Firebase sync still active.'); }
+  _unsent = true;
+  _saveSeq++;
   clearTimeout(_fbSaveTimer);
   _fbSaveTimer = setTimeout(() => fbWrite(S), DEBOUNCE_MS);
 }
@@ -1219,13 +1281,12 @@ window.addEventListener('load', () => {
   checkForUpdate();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
+      // Reads only - unless this device has an unsent edit, which fbStream
+      // sends first. It used to write this device's whole copy on every
+      // return, erasing anything changed elsewhere since (RSVP answers among
+      // them).
       fbStream();
       checkForUpdate();
-      // Flush any writes that failed while offline
-      if (S.config && S.config.writeKey) {
-        const ts = Date.now() - _lastWriteTs;
-        if (ts > 5000) fbWrite(S); // only if last write was >5s ago
-      }
     }
   });
 });
@@ -3730,6 +3791,7 @@ function rsvpDateChanged() {
   lg.rsvp.date = d;
   if (d !== prevDate) {
     lg.rsvp.players = {};
+    rsvpWhole();
     appLog(`RSVP date changed from ${prevDate||'none'} → ${d} — responses cleared`);
   }
   save();
@@ -3756,6 +3818,7 @@ function rsvpSetStatus(pid, status) {
   const p = L().players.find(pl => pl.id === pid);
   const name = p ? p.name.split(' ')[0] : pid;
   L().rsvp.players[pid] = status;
+  rsvpTouch(pid);
   save();
   appLog(`RSVP: ${name} → ${status}`);
   renderRSVP();
@@ -3764,6 +3827,7 @@ function rsvpSetStatus(pid, status) {
 function rsvpReset() {
   const league = L();
   (Array.isArray(league.players)?league.players:[]).forEach(p => { league.rsvp.players[p.id] = 'maybe'; });
+  rsvpWhole();
   save();
   const msgEl = document.getElementById('rsvp-msg');
   if (msgEl) msgEl.value = getRsvpMsgPref();
@@ -3773,6 +3837,7 @@ function rsvpReset() {
 function rsvpMarkAll(status) {
   const league = L();
   (Array.isArray(league.players)?league.players:[]).forEach(p => { league.rsvp.players[p.id] = status; });
+  rsvpWhole();
   save();
   renderRSVP();
 }
@@ -3851,12 +3916,8 @@ function renderRSVP() {
       league.rsvp.date = iso;
       // New week — clear last week's responses
       league.rsvp.players = {};
-      // Write immediately (not debounced) to beat any incoming Firebase sync
-      if (S.config && S.config.writeKey) {
-        fbWrite(S);
-      } else {
-        save(); // fallback if writeKey not yet loaded
-      }
+      rsvpWhole();
+      save();   // an unsent edit is never overwritten by a read (fbStream)
     } else {
       dateEl.value = storedDate;
     }

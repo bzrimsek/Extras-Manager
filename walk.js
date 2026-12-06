@@ -123,42 +123,71 @@ async function main() {
     await ctx.close();
   }
 
-  /* rsvp.html end to end, against a STAND-IN Firebase: the app's node
-     answers with a made-up two-player league, every other Firebase path
-     answers Permission denied as the live rules do for /state.json, and a
-     PUT is recorded here, never sent. A player picks a name, presses In,
-     saves - and the save must land on the app's node with the answer in
-     it and the writeKey kept, or the rules would refuse it. */
+  /* A STAND-IN Firebase for the checks that save. It holds one copy of the
+     app's node, answers a read of any path inside it, applies PUT and PATCH
+     the way Firebase does (a PATCH key may be a path; null or {} deletes),
+     refuses every other path as the live rules refused /state.json, and
+     records every write. Nothing leaves this machine. */
+  function standIn(cloud, opts) {
+    const ROOT = '/bz-apps/extras-manager';
+    const writes = [];
+    let firstRead = true;
+    const segs = p => p.split('/').filter(Boolean);
+    const get = parts => parts.reduce((o, k) => (o == null ? undefined : o[k]), cloud.data);
+    const set = (parts, v) => {
+      if (!parts.length) { cloud.data = v; return; }
+      let o = cloud.data = cloud.data || {};
+      parts.slice(0, -1).forEach(k => { if (o[k] == null || typeof o[k] !== 'object') o[k] = {}; o = o[k]; });
+      const last = parts[parts.length - 1];
+      const empty = v === null || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length);
+      if (empty) delete o[last]; else o[last] = v;
+    };
+    const handle = async route => {
+      const req = route.request();
+      const p = decodeURIComponent(new URL(req.url()).pathname).replace(/\.json$/, '');
+      if (!p.startsWith(ROOT)) {
+        return route.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"Permission denied"}' });
+      }
+      const parts = segs(p.slice(ROOT.length));
+      const m = req.method();
+      if (m === 'GET') {
+        if (firstRead && !parts.length && opts && opts.firstReadDelay) {
+          firstRead = false;
+          await new Promise(ok => setTimeout(ok, opts.firstReadDelay));
+        }
+        const v = get(parts);
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(v === undefined ? null : v) });
+      }
+      const body = JSON.parse(req.postData() || 'null');
+      writes.push({ method: m, path: '/' + parts.join('/'), body });
+      if (m === 'PUT') set(parts, JSON.parse(JSON.stringify(body)));
+      else if (m === 'PATCH') Object.keys(body).forEach(k => set(parts.concat(segs(k)), JSON.parse(JSON.stringify(body[k]))));
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    };
+    return { handle, writes };
+  }
+  const b64 = s => Buffer.from(s).toString('base64');
+  const unb64 = s => Buffer.from(s || '', 'base64').toString();
+
+  /* rsvp.html end to end against the stand-in. A player picks a name,
+     presses In, saves. The page must write ONLY his answer: an answer
+     another player gave and a phone a manager changed after the page loaded
+     must both survive, and nothing else in the league may move. */
   async function walkRsvp(off) {
-    const APP_NODE = '/bz-apps/extras-manager.json';
-    const league = {
+    const cloud = { data: {
       config: Object.assign({ writeKey: 'walk-stand-in-key' }, off || {}),
       leagues: { wed: { players: [
-        { id: 'pA', name: 'Walk Alpha', hcp: 10.2, ghin: '' },
-        { id: 'pB', name: 'Walk Beta', hcp: 4.1, ghin: '' }
-      ], rsvp: { date: '2099-01-07', players: {}, sendTo: {} } } }
-    };
-    const puts = [];
+        { id: 'pA', name: 'Walk Alpha', hcp: 10.2, ghin: '', phone: b64('3305550001') },
+        { id: 'pB', name: 'Walk Beta', hcp: 4.1, ghin: '', phone: b64('3305550002') }
+      ], rsvp: { date: '2099-01-07', players: { pB: 'out' }, sendTo: {} } } }
+    } };
+    const fb = standIn(cloud);
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 },
                                           serviceWorkers: 'block' });
     await ctx.route('**/*', route => {
-      const req = route.request();
-      const url = req.url();
+      const url = route.request().url();
       if (url.startsWith(base)) return route.continue();
-      if (/firebaseio\.com/.test(url)) {
-        const p = new URL(url).pathname;
-        if (p !== APP_NODE) {
-          return route.fulfill({ status: 401, contentType: 'application/json',
-                                 body: '{"error":"Permission denied"}' });
-        }
-        if (req.method() === 'PUT') {
-          puts.push(JSON.parse(req.postData() || 'null'));
-          return route.fulfill({ status: 200, contentType: 'application/json',
-                                 body: req.postData() });
-        }
-        return route.fulfill({ status: 200, contentType: 'application/json',
-                               body: JSON.stringify(league) });
-      }
+      if (/firebaseio\.com/.test(url)) return fb.handle(route);
       blocked++;
       return route.abort();
     });
@@ -175,7 +204,7 @@ async function main() {
       if (!/RSVP is turned off/i.test(said.text) || said.form) {
         fail('with ' + JSON.stringify(off) + ' the form was still offered');
       }
-      if (puts.length) fail('with ' + JSON.stringify(off) + ' something was saved');
+      if (fb.writes.length) fail('with ' + JSON.stringify(off) + ' something was saved');
       errors.forEach(e => fail(e));
       const okOff = !failures.some(f => f.startsWith('rsvp.html'));
       console.log('  ' + (okOff ? '✓' : '✗') + ' rsvp.html with ' + JSON.stringify(off) + ': says RSVP is off, no form');
@@ -188,27 +217,116 @@ async function main() {
                                  { state: 'attached', timeout: 5000 });
       await page.selectOption('#player-select', 'pA');
       await page.click('#btn-in');
+      // A manager fixes Beta's phone after this page loaded, before it saves.
+      cloud.data.leagues.wed.players[1].phone = b64('3305559999');
+      const expected = JSON.parse(JSON.stringify(cloud.data));
+      expected.leagues.wed.rsvp.players.pA = 'in';
       await page.click('#btn-save');
       await page.waitForSelector('.success-msg', { timeout: 5000 });
-      const saved = puts[puts.length - 1];
-      if (puts.length !== 1) fail(puts.length + ' saves sent, expected 1');
-      else if (!saved || !saved.leagues || !saved.leagues.wed) fail('save carried no wed league');
-      else {
-        if (saved.leagues.wed.rsvp.players.pA !== 'in') fail('save did not record Walk Alpha as in');
-        if (!saved.config || saved.config.writeKey !== 'walk-stand-in-key') fail('save dropped the writeKey - the rules would refuse it');
-        if ((saved.leagues.wed.players || []).length !== 2) fail('save changed the roster');
+      if (fb.writes.length !== 1) fail(fb.writes.length + ' writes sent, expected 1');
+      const w = fb.writes[0] || { body: {} };
+      const keys = Object.keys(w.body || {});
+      if (w.path !== '/leagues/wed' || keys.join() !== 'rsvp/players/pA') {
+        fail('wrote ' + w.method + ' ' + w.path + ' ' + keys.join(', ') + ' - expected only rsvp/players/pA under /leagues/wed');
       }
+      if (unb64(cloud.data.leagues.wed.players[1].phone) !== '3305559999') fail("the manager's phone fix was overwritten");
+      if (cloud.data.leagues.wed.rsvp.players.pB !== 'out') fail("Beta's answer was erased");
+      if (JSON.stringify(cloud.data) !== JSON.stringify(expected)) fail('something other than the answer changed');
     } catch (e) {
       const said = await page.evaluate(() => {
         const s = document.getElementById('status-msg');
         return (s && s.textContent.trim()) || document.body.innerText.slice(0, 160);
       }).catch(() => '');
-      fail('form did not load and save against the app\'s node (' + e.message.split('\n')[0]
+      fail('form did not load and save (' + e.message.split('\n')[0]
            + ') - page says: ' + said.replace(/\s+/g, ' '));
     }
     errors.forEach(e => fail(e));
     const ok = !failures.some(f => f.startsWith('rsvp.html'));
-    console.log('  ' + (ok ? '✓' : '✗') + ' rsvp.html: loads the league, saves an In to the app\'s node with the writeKey');
+    console.log('  ' + (ok ? '✓' : '✗') + ' rsvp.html: saves only the answer; a phone and an answer changed meanwhile survive');
+    await ctx.close();
+  }
+
+  /* The app's own saves against the stand-in, as SEQUENCES (rule 30e). Until
+     v9.46 coming back to the foreground wrote this device's whole copy over
+     Firebase, erasing RSVP answers and edits made elsewhere since.
+       1. a device holding an old copy writes nothing before its first read
+       2. back to the foreground with nothing unsent: no write, and an answer
+          and a phone changed elsewhere survive
+       3. an edit, then the foreground before the save delay: the edit is sent
+          first, and nothing changed elsewhere is lost
+       4. an RSVP answer set in the app while a player answers on his phone:
+          both answers survive */
+  async function walkSync() {
+    const fail = msg => failures.push('sync: ' + msg);
+    const players = [0, 1, 2].map(i => ({ id: 'y' + i, name: 'Sync' + i + ', Test', hcp: 5 + i,
+                                          status: 'regular', phone: b64('330555000' + i) }));
+    const cloud = { data: {
+      activeLeague: 'wed', config: { writeKey: 'walk-stand-in-key', log: [] },
+      leagues: { wed: { players, evenings: [], evCount: 0, activeEvening: null,
+                        rsvp: { date: '2099-01-07', players: {}, sendTo: {} } } },
+      seasons: [], settings: { historyCap: 100 } } };
+    const fb = standIn(cloud, { firstReadDelay: 1500 });
+    const stale = JSON.parse(JSON.stringify(cloud.data));
+    stale.leagues.wed.players[0].phone = b64('1111111111');
+    const ctx = await browser.newContext({ serviceWorkers: 'block' });
+    await ctx.addInitScript(s => {
+      if (!sessionStorage.getItem('seeded')) { localStorage.setItem('gl_v4', s); sessionStorage.setItem('seeded', '1'); }
+    }, JSON.stringify(stale));
+    await ctx.route('**/*', route => {
+      const url = route.request().url();
+      if (url.startsWith(base)) return route.continue();
+      if (/firebaseio\.com/.test(url)) return fb.handle(route);
+      blocked++;
+      return route.abort();
+    });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+    const phone = i => unb64((cloud.data.leagues.wed.players[i] || {}).phone);
+    const answer = id => ((cloud.data.leagues.wed.rsvp || {}).players || {})[id];
+    const foreground = () => page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    try {
+      // 1. An old copy, an edit before the first read lands.
+      await page.goto(base + 'index.html');
+      await page.evaluate(() => rosterUpdatePhone('y1', '3305557777'));
+      await page.waitForFunction(() => _fbReady === true, null, { timeout: 8000 });
+      await page.waitForTimeout(1200);
+      if (phone(0) !== '3305550000') fail('a device holding an old copy wrote it before its first read (y0 phone ' + phone(0) + ')');
+
+      // 2. Changed elsewhere; this device comes back with nothing unsent.
+      const before = fb.writes.length;
+      cloud.data.leagues.wed.rsvp.players = { y1: 'in' };
+      cloud.data.leagues.wed.players[2].phone = b64('3305559999');
+      await foreground();
+      await page.waitForTimeout(1500);
+      if (fb.writes.length !== before) fail('coming back with nothing unsent wrote ' + (fb.writes.length - before) + ' time(s)');
+      if (answer('y1') !== 'in') fail('coming back erased an RSVP answer given elsewhere');
+      if (phone(2) !== '3305559999') fail('coming back reverted a phone fixed elsewhere');
+
+      // 3. An edit here, then the foreground before the save delay ends.
+      cloud.data.leagues.wed.rsvp.players.y2 = 'out';
+      await page.evaluate(() => rosterUpdatePhone('y0', '3305551234'));
+      await foreground();
+      await page.waitForTimeout(2000);
+      if (phone(0) !== '3305551234') fail("this device's edit did not reach Firebase (y0 phone " + phone(0) + ')');
+      if (answer('y1') !== 'in' || answer('y2') !== 'out') fail('sending an edit erased RSVP answers given elsewhere');
+      if (phone(2) !== '3305559999') fail('sending an edit reverted a phone fixed elsewhere');
+
+      // 4. The app sets an answer while a player answers on his phone.
+      await page.evaluate(() => { go('rsvp'); rsvpSetStatus('y0', 'maybe'); });
+      cloud.data.leagues.wed.rsvp.players.y1 = 'out';
+      await page.waitForTimeout(1500);
+      if (answer('y0') !== 'maybe') fail("the app's own RSVP answer did not reach Firebase");
+      if (answer('y1') !== 'out') fail("the app's save erased an answer a player gave meanwhile");
+    } catch (e) {
+      fail('could not drive the sync: ' + e.message.split('\n')[0]);
+    }
+    errors.forEach(e => fail(e));
+    const ok = !failures.some(f => f.startsWith('sync'));
+    console.log('  ' + (ok ? '✓' : '✗') + ' sync: no write before the first read or on return; an edit and an answer each keep what changed elsewhere');
     await ctx.close();
   }
 
@@ -432,6 +550,7 @@ async function main() {
   await walkApp('player', null);
   await walkApp('admin', { adminMode: true });
 
+  await walkSync();
   await walkRsvp();
   await walkRsvp({ rsvpOff: true });
   await walkRsvp({ nightsOff: { wed: true } });
