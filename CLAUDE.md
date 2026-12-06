@@ -121,10 +121,19 @@ the walk until it is removed. It is empty.
 - **`rsvp.html` writes only the player's answer** (and his hcp/GHIN if he
   changed them), as a PATCH under `/leagues/{l}`, finding his key in a
   fresh read of the roster. Until v1.6 it read and PUT the whole node.
-- **The live rules accept a write with no writeKey** (tested 2026-12-06
-  with no-op PATCHes at the node and deeper). The writeKey is a client-side
-  check only; nothing in Firebase enforces it. The rules are the
-  `bzs-golf-apps` project's, shared with BZ's other golf apps - BZ's call.
+- **Anyone can read and write this node, and that is BZ's decision**
+  (2026-12-06: "extras mgr does not need a sign in"). The rule compares the
+  writeKey in the RESULT of a write, which a partial write never changes,
+  and `.read: true` serves the writeKey itself - so the key is a client-side
+  check only. MadGolf (its own project, `madgolf-c8789`) is the signed-in
+  model if that ever changes.
+- **The rest of `bzs-golf-apps` is read-only since 2026-12-06.** Friday
+  Game, Foursome, Golf Trip and League Manager were replaced by MadGolf
+  (BZ), so their `state` nodes and `shared/courses` are `.write: false`,
+  still readable. Deployed with `firebase deploy --only database --project
+  bzs-golf-apps`; the rules before are in
+  `%USERPROFILE%\.golf-apps\bzs-golf-apps-rules-before-2026-12-06.json`.
+  Proved with no-op writes: 200 before, 401 after, Extras still 200.
 - `rsvp.html` has its own `RSVP_VERSION` (X.Y), `RSVP_BUILD` and
   changelog. `bump.py` steps all three, with the same entry, only when
   rsvp.html differs from the last commit.
@@ -153,6 +162,15 @@ the walk until it is removed. It is empty.
   buy-in × players seated on the teams. That night's record was corrected
   by hand the next day (pots $280/$320, then games 1 and 2 swapped at BZ's
   word, because Game 2 was really played first).
+- **A round is recorded in one step (v9.47).** Teams show Edit, Shuffle
+  and Who won?; picking the winner (`finalizeWinner`) sets `game.saved`,
+  the pot and the winner together, and only then can it not change. The old
+  ▶ Play step only hid Edit and Shuffle; when it was skipped the round stayed
+  editable and BZ lost one by editing the lineup for the next. Shuffle and
+  Edit ask first (`askIfUnderWay`) once the teams have stood five minutes
+  (`game.dealtAt`, set on every deal; a deal without it counts as under
+  way). `openConfirm` sets the shared modal's heading per question
+  (`opts.heading`, default "Please confirm").
 - **2-man needs an even count** (BZ: "no odd numbers for 2-man").
   `twoManAllowed(n)` is the one door; `makeTeams(players, 2)` has no odd
   seat and puts a player on two teams. A player tap redraws in place, so

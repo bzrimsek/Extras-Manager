@@ -1,6 +1,7 @@
-<!-- Extras Manager — v9.46 | Build 2026-12-06 08:27 AM ET -->
+<!-- Extras Manager — v9.47 | Build 2026-12-06 09:21 AM ET -->
 <!--
 CHANGELOG
+// v9.47  2026-12-06  Change: a round is recorded in one step. Teams now show Edit, Shuffle and Who won?; picking the winner records the round, the pot and the winner together and locks it. The separate Play step did nothing but hide Edit and Shuffle, and a round where it was skipped stayed editable - one was lost when the lineup was changed for the next round. Instead, once teams have stood five minutes, Shuffle and Edit ask "Reshuffle these teams?" or "Change the lineup?" before changing anything. The auto-update now waits for the whole round rather than only until Play. Fix: every confirmation in the app was headed "Confirm Winner"; each now has its own heading.
 // v9.46  2026-12-06  Fix: coming back to the app overwrote newer data. Every time the app came to the foreground it wrote this device's whole copy of the league over Firebase, at the same moment it read, so RSVP answers players had given and edits another manager had made since - phones among them - were erased; and a device holding an old copy could write it before its first read landed. Coming back now only reads, unless this device has an edit Firebase does not have yet, which it sends first; nothing is written before the first read; and a read never replaces a copy holding an unsent edit. A save now sends every field this device holds but only the RSVP answers it changed itself, or the whole set when it starts a new week, resets or marks everyone, so it never erases an answer it never saw. Fix: the players' RSVP page wrote the whole league back to save one answer, erasing anything a manager saved between its read and its write. It now writes only that player's answer, and his handicap or GHIN if he changed them.
 // v9.45  2026-12-03  Fix: a shuffle could seat players Out for season, and could pair a player with himself. Select All took in every player on the roster including those Out for season; deleting a player left his id in the evening's list, and the next game copied it; and the 2-man check counted that list while the teams were built from the roster, so two deleted ids made an even list over an odd table and one player was dealt twice. Teams, Shuffle, the 2-man count, the setup counts and the next game's list now all use one list - checked in, on the roster, not Out for season - and Generate and Shuffle save exactly who was dealt. Select All skips players Out for season, tapping one in is refused, and deleting a player or marking him Out takes him out of tonight's unsaved games. The pot is buy-in times the players seated on the teams, not the ids listed: on 2026-12-02 each pot had counted two phantom $20s.
 // v9.44  2026-10-22  Fix: in Settings, the Auto Index Update label was dark text on the dark Handicap Indexes card and could not be read, and the Refresh from GHIN button's grey text was faint on the same card. Both now use the light green the other Settings switches use.
@@ -772,7 +773,7 @@ input:focus{border-color:var(--g500)}
 <div class="moverlay" id="m-winner">
   <div class="modal">
     <button class="mclose" onclick="closeM('m-winner')">✕</button>
-    <div class="mtitle">🏆 Confirm Winner</div>
+    <div class="mtitle" id="m-winner-heading">🏆 Confirm Winner</div>
     <div style="text-align:center;margin-bottom:16px">
       <div style="font-family:'Bebas Neue',sans-serif;font-size:22px;color:var(--g700);letter-spacing:1px" id="winner-team-name"></div>
       <div style="font-size:13px;color:var(--txt2);margin-top:6px;line-height:1.5" id="winner-team-players"></div>
@@ -820,8 +821,8 @@ input:focus{border-color:var(--g500)}
 // STATE
 // ══════════════════════════════════════════════════════════
 const STORE       = 'gl_v4';
-const APP_VERSION     = '9.46';
-const BUILD_TIMESTAMP = '2026-12-06 08:27 AM ET'; // Eastern Time — hard-coded, update when deploying
+const APP_VERSION     = '9.47';
+const BUILD_TIMESTAMP = '2026-12-06 09:21 AM ET'; // Eastern Time — hard-coded, update when deploying
 const VERSION_KEY = 'gl_version';
 const OLD_KEYS = ['gl_v3', 'gl_v2', 'golfleague_v2', 'golfleague_v3'];
 
@@ -2637,6 +2638,7 @@ function generateGame() {
   game.playerIds = players.map(p => p.id);
   const numT = Math.ceil(players.length / sz);
   game.teams = makeTeams(players, sz);
+  game.dealtAt = Date.now();
   game.s1 = drawS1(numT);
   game.gameFmt = sz === 2 ? (Math.random() < 0.5 ? 'Alternate Shot' : 'Scramble') : (Math.random() < 0.5 ? 'Scramble' : 'Shamble');
   game.s2 = null; game.teamSize = sz; game.teamCount = numT; game.course = null;
@@ -2646,11 +2648,29 @@ function generateGame() {
   } catch(e) { }
 }
 
+// A round counts as under way once its teams have stood five minutes, or
+// when they were dealt before dealtAt was recorded. Shuffling and editing
+// belong right after the deal; later, both ask first, because Who won? is
+// the only step that locks a round and a reshuffle on the course replaces
+// the teams being played.
+const ROUND_UNDERWAY_MS = 5 * 60 * 1000;
+function roundUnderWay(game) {
+  return !!(game && game.teams && (!game.dealtAt || Date.now() - game.dealtAt > ROUND_UNDERWAY_MS));
+}
+function askIfUnderWay(game, title, then) {
+  if (!roundUnderWay(game)) return then();
+  const mins = game.dealtAt ? Math.round((Date.now() - game.dealtAt) / 60000) : null;
+  openConfirm(title,
+    `<div style="font-size:13px;color:var(--txt2);margin-top:4px">These teams were dealt ${mins != null ? mins + ' minutes ago' : 'a while ago'}. If the round has started, this replaces the teams on the course.</div>`,
+    then, { confirmText: 'Yes, change them', confirmColor: '#ef4444' });
+}
+
 // ── Reshuffle teams ────────────────────────────────────
-function reshuffleGame() {
+function reshuffleGame(confirmed) {
   const league = L();
   const game = league.activeEvening.games[activeGameIdx];
   if (!game || game.saved) return;
+  if (!confirmed) return askIfUnderWay(game, 'Reshuffle these teams?', () => reshuffleGame(true));
   const players = gamePlayers(game);
   if (game.teamSize === 2 && !twoManAllowed(players.length)) {
     toast(`Can't do 2-man with ${players.length} players — need an even number`);
@@ -2659,6 +2679,7 @@ function reshuffleGame() {
   game.playerIds = players.map(p => p.id);
   game.teamCount = Math.ceil(players.length / game.teamSize);
   game.teams   = makeTeams(players, game.teamSize);
+  game.dealtAt = Date.now();
   game.s1      = drawS1(game.teamCount);
   game.gameFmt = game.teamSize === 2 ? (Math.random() < 0.5 ? 'Alternate Shot' : 'Scramble') : (Math.random() < 0.5 ? 'Scramble' : 'Shamble');
   save();
@@ -2667,9 +2688,10 @@ function reshuffleGame() {
 }
 
 // ── Go back to edit lineup ─────────────────────────────
-function editLineup() {
+function editLineup(confirmed) {
   const game = L().activeEvening.games[activeGameIdx];
   if (!game || game.saved) return;
+  if (!confirmed) return askIfUnderWay(game, 'Change the lineup?', () => editLineup(true));
   game.teams = null;
   game.s1 = null; game.s2 = null; game.course = null;
   save();
@@ -2679,10 +2701,11 @@ function editLineup() {
 // ── Save game ──────────────────────────────────────────
 function promptEndGame() {
   const game = L().activeEvening && L().activeEvening.games[activeGameIdx];
-  if (!game || !game.saved) return;
+  // Straight from the dealt teams: there is no separate Play step.
+  if (!game || !game.teams || game.winningTeamIdx != null) return;
 
   // Build team list in winner modal
-  const modal = $mWinner;
+  document.getElementById('m-winner-heading').textContent = '🏆 Who won?';
   $winnerName.textContent = 'Who won Game ' + game.gameNum + '?';
   $winnerPlayers.innerHTML = game.teams.map((t, ti) =>
     `<button data-action="pick-winner" data-ti="${ti}"
@@ -2706,14 +2729,18 @@ function selectWinnerAndEnd(teamIdx) {
   openConfirm(
     '🏆 ' + team.name + ' wins?',
     `<div style="font-size:13px;color:var(--txt2);margin-top:4px">${team.players.map(p => x(p.name)).join(' · ')}</div>`,
-    () => finalizeWinner(teamIdx)
+    () => finalizeWinner(teamIdx),
+    { heading: '🏆 Confirm Winner' }
   );
 }
 
 function finalizeWinner(teamIdx) {
   const game = L().activeEvening && L().activeEvening.games[activeGameIdx];
   if (!game) return;
+  // Picking the winner is what records and locks the round.
+  game.saved = true;
   game.winningTeamIdx = teamIdx;
+  appLog(`Game ${game.gameNum} recorded: ${game.playerIds.length} players, ${game.teamCount} teams of ${game.teamSize}, team ${teamIdx + 1} won`);
 
   // Calculate winnings: pot = buyIn × players seated on the teams, split
   // among the winning team. The teams are who played; the id list can carry
@@ -2736,38 +2763,6 @@ function finalizeWinner(teamIdx) {
 }
 
 
-function cancelPlay() {
-  const game = L().activeEvening && L().activeEvening.games[activeGameIdx];
-  if (!game) return;
-  game.saved = false;
-  game.winningTeamIdx = null;
-  save();
-  renderEvening();
-}
-
-
-function playGame() {
-  const game = L().activeEvening.games[activeGameIdx];
-  if (!game || !game.teams) return;
-  game.saved = true;
-  game.winningTeamIdx = null;
-  appLog(`Game ${game.gameNum} started: ${game.playerIds.length} players, ${game.teamCount} teams of ${game.teamSize}`);
-  save();
-  renderEvening();
-}
-
-
-function recordWinner(teamIdx) {
-  const game = L().activeEvening && L().activeEvening.games[activeGameIdx];
-  if (!game) return;
-  game.winningTeamIdx = teamIdx;
-  appLog(`Game ${game.gameNum} winner recorded: team ${teamIdx + 1}`);
-  save();
-  renderEvening();
-  markDirty('history');
-  toast('🏆 Winner recorded!');
-}
-
 // ── End evening (archive) ──────────────────────────────
 function endEvening() {
   if (!L().activeEvening) return;
@@ -2784,15 +2779,17 @@ function renderGameResult(game, isSaved) {
   const teams = game.teams;
   const hasWinner = game.winningTeamIdx != null;
 
-  const actionBar = isSaved
+  // One step: Who won? records and locks the round. A round locked by the
+  // Play button of an older version (saved, no winner) offers only Who won?.
+  const actionBar = hasWinner ? ''
+    : isSaved
     ? `<div style="display:flex;gap:8px;margin-top:8px">
-         <button class="btn btn-ghost btn-sm" style="flex:1" onclick="cancelPlay()">← Cancel</button>
-         <button class="btn btn-gold btn-sm" style="flex:1" onclick="promptEndGame()">End Game ✓</button>
+         <button class="btn btn-gold btn-sm" style="flex:1" onclick="promptEndGame()">Who won? ✓</button>
        </div>`
     : `<div style="display:flex;gap:8px;margin-top:4px">
          <button class="btn btn-ghost btn-sm" style="flex:1" onclick="editLineup()">← Edit</button>
          <button class="btn btn-outline btn-sm" style="flex:1" onclick="reshuffleGame()">⟳ Shuffle</button>
-         <button class="btn btn-gold btn-sm" style="flex:1" onclick="playGame()">▶ Play</button>
+         <button class="btn btn-gold btn-sm" style="flex:1" onclick="promptEndGame()">Who won? ✓</button>
        </div>`;
 
   return `
@@ -2801,7 +2798,7 @@ function renderGameResult(game, isSaved) {
     </div>
     ${isSaved
       ? `<div style="font-size:12px;color:var(--txt3);text-align:center;margin-bottom:10px">
-           ${game.winningTeamIdx != null ? '🏆 ' + x(game.teams[game.winningTeamIdx].name) + ' won!' : 'Tap End Game ✓ to record winner'}
+           ${game.winningTeamIdx != null ? '🏆 ' + x(game.teams[game.winningTeamIdx].name) + ' won!' : 'Tap Who won? ✓ to record the round'}
          </div>`
       : ''}
     ${teams.map((t, ti) => {
@@ -3702,6 +3699,8 @@ function openConfirm(title, body, onConfirm, opts = {}) {
   const confirmText  = opts.confirmText  || 'Confirm ✓';
   const confirmColor = opts.confirmColor || '';          // '' = default gold btn
 
+  // Every confirmation shares this modal; only picking a winner is about one.
+  document.getElementById('m-winner-heading').textContent = opts.heading || 'Please confirm';
   $winnerName.textContent = title;
   $winnerPlayers.innerHTML = body;
   $confirmBtn.textContent    = confirmText;

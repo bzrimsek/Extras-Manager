@@ -544,6 +544,88 @@ async function main() {
     await ctx.close();
   }
 
+  /* One step from teams to a recorded round (v9.47). A separate Play step
+     did nothing but lock the teams, and a round where it was skipped stayed
+     editable: BZ changed the lineup for the next round and lost the one
+     just played. Who won? now records and locks; Shuffle and Edit ask first
+     once the teams have stood five minutes. */
+  async function walkRound() {
+    const { ctx, page, errors } = await open('index.html', null);
+    const fail = msg => failures.push('round: ' + msg);
+    const g = () => page.evaluate(() => {
+      const x = L().activeEvening.games[activeGameIdx] || {};
+      const labels = [...document.querySelectorAll('#game-content button')].map(b => b.textContent.trim());
+      return { teams: JSON.stringify((x.teams || []).map(t => t.players.map(p => p.id))), saved: !!x.saved,
+               winner: x.winningTeamIdx, pot: x.pot, labels,
+               modal: document.getElementById('m-winner').classList.contains('open'),
+               modalTitle: document.getElementById('winner-team-name').textContent };
+    });
+    const age = mins => page.evaluate(m => { L().activeEvening.games[activeGameIdx].dealtAt = Date.now() - m * 60000; }, mins);
+    const closeModal = () => page.evaluate(() => closeM('m-winner'));
+    try {
+      await page.evaluate(() => {
+        L().players = Array.from({ length: 8 }, (_, i) => ({ id: 'r' + i, name: 'Round' + i + ', Test', hcp: 2 + i * 3, status: 'regular' }));
+        confirmStartEvening(); selectAllPlayers(false); setTeamSize(4); generateGame();
+      });
+      let s = await g();
+      const want = ['← Edit', '⟳ Shuffle', 'Who won? ✓'];
+      if (want.some(l => s.labels.indexOf(l) < 0) || s.labels.some(l => /Play/.test(l))) fail('buttons after dealing: ' + s.labels.join(' | '));
+
+      // Right after the deal: Shuffle just shuffles.
+      let changed = false;
+      for (let i = 0; i < 6 && !changed; i++) {
+        const before = s.teams;
+        await page.click('#game-content button:has-text("Shuffle")');
+        s = await g();
+        if (s.modal) { fail('Shuffle asked first right after the deal'); await closeModal(); break; }
+        changed = s.teams !== before;
+      }
+
+      // Ten minutes on: Shuffle asks, and changes nothing until yes.
+      await age(10);
+      let held = (await g()).teams;
+      await page.click('#game-content button:has-text("Shuffle")');
+      s = await g();
+      if (!s.modal || !/Reshuffle/.test(s.modalTitle)) fail('Shuffle ten minutes after the deal did not ask first');
+      if (s.teams !== held) fail('Shuffle changed the teams before the answer');
+      await closeModal();
+      s = await g();
+      if (s.teams !== held) fail('backing out of Shuffle changed the teams');
+
+      // Ten minutes on: Edit asks too; backing out keeps the teams.
+      await page.click('#game-content button:has-text("Edit")');
+      s = await g();
+      if (!s.modal || !/lineup/i.test(s.modalTitle)) fail('Edit ten minutes after the deal did not ask first');
+      await closeModal();
+      s = await g();
+      if (s.teams !== held) fail('backing out of Edit lost the teams');
+
+      // Who won? straight from the teams records and locks the round.
+      await page.click('#game-content button:has-text("Who won")');
+      await page.click('#m-winner [data-action="pick-winner"][data-ti="0"]');
+      await page.click('#winner-confirm-btn');
+      await page.waitForTimeout(300);
+      const rec = await page.evaluate(() => {
+        const x = L().activeEvening.games[0];
+        return { saved: !!x.saved, winner: x.winningTeamIdx, pot: x.pot,
+                 newGame: !!document.querySelector('[data-action="add-game"]') };
+      });
+      if (!rec.saved || rec.winner !== 0) fail('Who won? did not record and lock the round');
+      if (rec.pot !== 160) fail('pot ' + rec.pot + ' for 8 players at $20; expected 160');
+      if (!rec.newGame) fail('+ New Game did not appear after the round was recorded');
+      const locked = await page.evaluate(() => { activeGameIdx = 0; reshuffleGame(true); editLineup(true);
+        return JSON.stringify(L().activeEvening.games[0].teams.map(t => t.players.map(p => p.id))); });
+      if (locked !== held) fail('a recorded round could still be reshuffled or edited');
+    } catch (e) {
+      fail('could not drive the round: ' + e.message.split('\n')[0]);
+    }
+    errors.forEach(e => fail(e));
+    const ok = !failures.some(f => f.startsWith('round'));
+    console.log('  ' + (ok ? '✓' : '✗') + ' round: Who won? records and locks in one step; Shuffle and Edit ask after five minutes');
+    await ctx.close();
+  }
+
+  await walkRound();
   await walkShuffle();
   await walkSwitches();
   await walkTwoMan();
