@@ -1,6 +1,7 @@
-<!-- Extras Manager — v9.47 | Build 2026-12-06 09:21 AM ET -->
+<!-- Extras Manager — v9.48 | Build 2026-12-09 11:11 PM ET -->
 <!--
 CHANGELOG
+// v9.48  2026-12-09  Fix: the season and money standings named a player by the roster only and charged a buy-in to every id on a game's list. A player deleted from the roster showed as a raw id, and an id left on the list that was never dealt was charged: on 2026-12-02 two deleted players were each charged $40 for games they did not play. The standings now count who was seated on the teams - the same rule the pot uses, from one place - and a player no longer on the roster keeps the name his game recorded, so history keeps every name.
 // v9.47  2026-12-06  Change: a round is recorded in one step. Teams now show Edit, Shuffle and Who won?; picking the winner records the round, the pot and the winner together and locks it. The separate Play step did nothing but hide Edit and Shuffle, and a round where it was skipped stayed editable - one was lost when the lineup was changed for the next round. Instead, once teams have stood five minutes, Shuffle and Edit ask "Reshuffle these teams?" or "Change the lineup?" before changing anything. The auto-update now waits for the whole round rather than only until Play. Fix: every confirmation in the app was headed "Confirm Winner"; each now has its own heading.
 // v9.46  2026-12-06  Fix: coming back to the app overwrote newer data. Every time the app came to the foreground it wrote this device's whole copy of the league over Firebase, at the same moment it read, so RSVP answers players had given and edits another manager had made since - phones among them - were erased; and a device holding an old copy could write it before its first read landed. Coming back now only reads, unless this device has an edit Firebase does not have yet, which it sends first; nothing is written before the first read; and a read never replaces a copy holding an unsent edit. A save now sends every field this device holds but only the RSVP answers it changed itself, or the whole set when it starts a new week, resets or marks everyone, so it never erases an answer it never saw. Fix: the players' RSVP page wrote the whole league back to save one answer, erasing anything a manager saved between its read and its write. It now writes only that player's answer, and his handicap or GHIN if he changed them.
 // v9.45  2026-12-03  Fix: a shuffle could seat players Out for season, and could pair a player with himself. Select All took in every player on the roster including those Out for season; deleting a player left his id in the evening's list, and the next game copied it; and the 2-man check counted that list while the teams were built from the roster, so two deleted ids made an even list over an odd table and one player was dealt twice. Teams, Shuffle, the 2-man count, the setup counts and the next game's list now all use one list - checked in, on the roster, not Out for season - and Generate and Shuffle save exactly who was dealt. Select All skips players Out for season, tapping one in is refused, and deleting a player or marking him Out takes him out of tonight's unsaved games. The pot is buy-in times the players seated on the teams, not the ids listed: on 2026-12-02 each pot had counted two phantom $20s.
@@ -821,8 +822,8 @@ input:focus{border-color:var(--g500)}
 // STATE
 // ══════════════════════════════════════════════════════════
 const STORE       = 'gl_v4';
-const APP_VERSION     = '9.47';
-const BUILD_TIMESTAMP = '2026-12-06 09:21 AM ET'; // Eastern Time — hard-coded, update when deploying
+const APP_VERSION     = '9.48';
+const BUILD_TIMESTAMP = '2026-12-09 11:11 PM ET'; // Eastern Time — hard-coded, update when deploying
 const VERSION_KEY = 'gl_version';
 const OLD_KEYS = ['gl_v3', 'gl_v2', 'golfleague_v2', 'golfleague_v3'];
 
@@ -2489,6 +2490,17 @@ function gamePlayers(game) {
   return roster.filter(p => ids.has(p.id) && (p.status || 'regular') !== 'out');
 }
 
+// Who played a game: the players seated on its teams, as {id, name} -
+// the record of the round. The id list can hold a player deleted since, who
+// was never dealt (two on 2026-12-02), so the pot and every buy-in in the
+// standings count the seats. A game with no teams falls back to the list.
+function playedIn(g) {
+  if (g && Array.isArray(g.teams) && g.teams.length) {
+    return g.teams.flatMap(t => (t && Array.isArray(t.players) ? t.players : []).filter(Boolean));
+  }
+  return ((g && g.playerIds) || []).map(id => ({ id }));
+}
+
 // Takes a player out of every game not yet saved tonight - on delete, and on
 // Out for season - so the list shown matches who is playing.
 function dropFromOpenGames(pid) {
@@ -2746,7 +2758,7 @@ function finalizeWinner(teamIdx) {
   // among the winning team. The teams are who played; the id list can carry
   // a player deleted since (two phantom $20s on 2026-12-02).
   const buyIn   = game.buyIn || 20;
-  const pot     = buyIn * game.teams.reduce((s, t) => s + t.players.length, 0);
+  const pot     = buyIn * playedIn(game).length;
   const winTeam = game.teams[teamIdx];
   const share   = pot / winTeam.players.length;
   game.pot      = pot;
@@ -3400,18 +3412,20 @@ function renderStandings() {
     if (_seasonFilter !== 'All' && !(season && season.toLowerCase().includes(_seasonFilter.toLowerCase()))) return;
     ev.games.filter(g => g.saved).forEach(g => {
       const buyIn  = g.buyIn || 20;
-      const pot    = g.pot || (buyIn * g.playerIds.length);
+      const played = playedIn(g);
+      const pot    = g.pot || (buyIn * played.length);
       const nWinners = g.winningTeamIdx != null && g.teams
         ? g.teams[g.winningTeamIdx].players.length : 0;
       const share  = nWinners ? pot / nWinners : 0;
 
-      // All participating players paid the buy-in
-      g.playerIds.forEach(pid => {
-        if (!stats[pid]) {
-          const p = (Array.isArray(league.players)?league.players:[]).find(pl => pl.id === pid);
-          stats[pid] = { name: p ? p.name : pid, wins: 0, grossWon: 0, paid: 0 };
+      // Everyone who played paid the buy-in. A player since deleted from the
+      // roster is named from the team record, not shown as an id.
+      played.forEach(sp => {
+        if (!stats[sp.id]) {
+          const p = (Array.isArray(league.players)?league.players:[]).find(pl => pl.id === sp.id);
+          stats[sp.id] = { name: p ? p.name : (sp.name || sp.id), wins: 0, grossWon: 0, paid: 0 };
         }
-        stats[pid].paid += buyIn;
+        stats[sp.id].paid += buyIn;
       });
 
       // Winning team gets their share

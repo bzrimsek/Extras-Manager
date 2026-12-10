@@ -162,6 +162,15 @@ the walk until it is removed. It is empty.
   buy-in × players seated on the teams. That night's record was corrected
   by hand the next day (pots $280/$320, then games 1 and 2 swapped at BZ's
   word, because Game 2 was really played first).
+- **Who played a game is `playedIn(g)`** (v9.48): the players seated on its
+  teams, each a full player record with a name. The pot and every buy-in in
+  the standings count it, and a player deleted from the roster since is named
+  from it, so history keeps a name forever. Until v9.48 the standings
+  charged every id on the list and named by the roster only - deleted
+  players showed as raw ids, and on 2026-12-02 Pfenning and Sagaris were
+  each charged $40 for games they never played. Both were put back on the
+  Wed roster on 2026-12-09 under their ORIGINAL ids, Out for season (BZ's
+  request), so their old games link to them again.
 - **A round is recorded in one step (v9.47).** Teams show Edit, Shuffle
   and Who won?; picking the winner (`finalizeWinner`) sets `game.saved`,
   the pot and the winner together, and only then can it not change. The old

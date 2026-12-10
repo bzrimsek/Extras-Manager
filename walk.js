@@ -625,6 +625,47 @@ async function main() {
     await ctx.close();
   }
 
+  /* The standings name and charge who PLAYED (v9.48). A player since deleted
+     from the roster showed as his raw id, and an id left on a game's list
+     that was never dealt was charged a buy-in - on 2026-12-02 two deleted
+     players were each charged $40 for games they did not play. */
+  async function walkStandings() {
+    const { ctx, page, errors } = await open('index.html', null);
+    const fail = msg => failures.push('standings: ' + msg);
+    try {
+      const text = await page.evaluate(() => {
+        const yr = new Date().getFullYear().toString();
+        const seat = (id, name) => ({ id, name, hcp: 10 });
+        L().players = [{ id: 'k1', name: 'Kept, One', hcp: 10, status: 'regular' },
+                       { id: 'k2', name: 'Kept, Two', hcp: 10, status: 'regular' },
+                       { id: 'k3', name: 'Kept, Three', hcp: 10, status: 'regular' }];
+        L().evenings = [{ evNum: 1, date: yr + '-06-01T12:00:00Z', season: yr + ' Summer', games: [{
+          gameNum: 1, saved: true, buyIn: 20, winningTeamIdx: 0,
+          // 'gone' played and was deleted since; 'ghost' was listed and never dealt.
+          playerIds: ['k1', 'gone', 'k2', 'k3', 'ghost'],
+          teams: [{ name: 'Team 1', players: [seat('k1', 'Kept, One'), seat('gone', 'Gone, Test')] },
+                  { name: 'Team 2', players: [seat('k2', 'Kept, Two'), seat('k3', 'Kept, Three')] }]
+        }] }];
+        _yearFilter = yr; _seasonFilter = 'All';
+        renderStandings();
+        return document.getElementById('standings-list').innerText;
+      });
+      if (!/Gone, Test/.test(text)) fail('a player deleted since his game is not named in the standings');
+      if (/\bgone\b/.test(text)) fail('a deleted player is shown by his raw id');
+      if (/ghost/.test(text)) fail('an id listed but never dealt appears in the standings');
+      // Four seated at $20 is an $80 pot: two winners gross $40, four pay $20.
+      if ((text.match(/\$40gross/g) || []).length !== 2) fail('the two winners do not each gross $40 from four seated players');
+      if ((text.match(/\$20paid/g) || []).length !== 4) fail('the buy-ins are not four of $20');
+    } catch (e) {
+      fail('could not draw the standings: ' + e.message.split('\n')[0]);
+    }
+    errors.forEach(e => fail(e));
+    const ok = !failures.some(f => f.startsWith('standings'));
+    console.log('  ' + (ok ? '✓' : '✗') + ' standings: a deleted player keeps his name; an id never dealt is not charged');
+    await ctx.close();
+  }
+
+  await walkStandings();
   await walkRound();
   await walkShuffle();
   await walkSwitches();
