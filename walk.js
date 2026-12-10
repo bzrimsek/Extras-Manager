@@ -288,6 +288,15 @@ async function main() {
       Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
       document.dispatchEvent(new Event('visibilitychange'));
     });
+    // A write that SHOULD land is waited for, not timed: the save waits out a
+    // 0.8s delay behind a redraw, and on the slower cloud runner a fixed 1.5s
+    // read the stand-in before the write arrived (v9.48's first gate). A
+    // write that must NOT happen keeps a fixed wait - absence has no event.
+    const until = async (cond, ms = 8000) => {
+      const t = Date.now();
+      while (Date.now() - t < ms) { if (cond()) return true; await page.waitForTimeout(100); }
+      return cond();
+    };
     try {
       // 1. An old copy, an edit before the first read lands.
       await page.goto(base + 'index.html');
@@ -310,7 +319,7 @@ async function main() {
       cloud.data.leagues.wed.rsvp.players.y2 = 'out';
       await page.evaluate(() => rosterUpdatePhone('y0', '3305551234'));
       await foreground();
-      await page.waitForTimeout(2000);
+      await until(() => phone(0) === '3305551234');
       if (phone(0) !== '3305551234') fail("this device's edit did not reach Firebase (y0 phone " + phone(0) + ')');
       if (answer('y1') !== 'in' || answer('y2') !== 'out') fail('sending an edit erased RSVP answers given elsewhere');
       if (phone(2) !== '3305559999') fail('sending an edit reverted a phone fixed elsewhere');
@@ -318,7 +327,7 @@ async function main() {
       // 4. The app sets an answer while a player answers on his phone.
       await page.evaluate(() => { go('rsvp'); rsvpSetStatus('y0', 'maybe'); });
       cloud.data.leagues.wed.rsvp.players.y1 = 'out';
-      await page.waitForTimeout(1500);
+      await until(() => answer('y0') === 'maybe');
       if (answer('y0') !== 'maybe') fail("the app's own RSVP answer did not reach Firebase");
       if (answer('y1') !== 'out') fail("the app's save erased an answer a player gave meanwhile");
     } catch (e) {
