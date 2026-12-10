@@ -269,8 +269,17 @@ async function main() {
     const stale = JSON.parse(JSON.stringify(cloud.data));
     stale.leagues.wed.players[0].phone = b64('1111111111');
     const ctx = await browser.newContext({ serviceWorkers: 'block' });
+    // My League = Wednesday, said outright. With no league chosen the app
+    // opens the night that matches the day, so on a Thursday (which a UTC
+    // gate reaches at 8pm Ohio time on Wednesday) every edit here landed in
+    // the Thursday league and the check read Wednesday: v9.48's first two
+    // gates failed on the day, not the code.
     await ctx.addInitScript(s => {
-      if (!sessionStorage.getItem('seeded')) { localStorage.setItem('gl_v4', s); sessionStorage.setItem('seeded', '1'); }
+      if (!sessionStorage.getItem('seeded')) {
+        localStorage.setItem('gl_v4', s);
+        localStorage.setItem('gl_user_prefs', JSON.stringify({ myLeague: 'wed' }));
+        sessionStorage.setItem('seeded', '1');
+      }
     }, JSON.stringify(stale));
     await ctx.route('**/*', route => {
       const url = route.request().url();
@@ -289,9 +298,9 @@ async function main() {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     // A write that SHOULD land is waited for, not timed: the save waits out a
-    // 0.8s delay behind a redraw, and on the slower cloud runner a fixed 1.5s
-    // read the stand-in before the write arrived (v9.48's first gate). A
-    // write that must NOT happen keeps a fixed wait - absence has no event.
+    // 0.8s delay behind a redraw, which a slow machine stretches past a fixed
+    // pause. A write that must NOT happen keeps a fixed wait - absence has no
+    // event.
     const until = async (cond, ms = 8000) => {
       const t = Date.now();
       while (Date.now() - t < ms) { if (cond()) return true; await page.waitForTimeout(100); }
