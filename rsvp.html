@@ -1,5 +1,7 @@
 <!--
 CHANGELOG
+v1.7  2026-12-10 12:00 AM ET  Fix: the browser tab icon was nearly invisible. The tab used the home-screen logo - dark grey on a see-through background with the words included - which shrinks to a faint smudge at 16px and vanishes on a dark tab bar. The tab now has its own icon: the golfer and his swing arc in dark green on the app's gold rounded square, readable on light and dark tab bars. The players' RSVP page uses it too, where it had none. The home-screen app icon is unchanged.
+
 v1.6  2026-12-06 08:27 AM ET  Fix: coming back to the app overwrote newer data. Every time the app came to the foreground it wrote this device's whole copy of the league over Firebase, at the same moment it read, so RSVP answers players had given and edits another manager had made since - phones among them - were erased; and a device holding an old copy could write it before its first read landed. Coming back now only reads, unless this device has an edit Firebase does not have yet, which it sends first; nothing is written before the first read; and a read never replaces a copy holding an unsent edit. A save now sends every field this device holds but only the RSVP answers it changed itself, or the whole set when it starts a new week, resets or marks everyone, so it never erases an answer it never saw. Fix: the players' RSVP page wrote the whole league back to save one answer, erasing anything a manager saved between its read and its write. It now writes only that player's answer, and his handicap or GHIN if he changed them.
 
 v1.5  2026-10-22 05:48 PM ET  Fix: with an odd number of players in (23 on the roster, all in), tapping one out to an even count left 2-Man greyed out, because a tap updated the screen without re-checking it; the other way, 2-Man picked at 22 and one tapped out let Generate put a player on two teams. The button now follows every tap, a 2-Man pick drops when the count goes odd, and Generate refuses 2-man on an odd count. Add: Settings has a Nights & RSVP card, shared on every phone. A night switched off leaves every night picker and is never opened; with one night on there is no picker at all and My League offers only that night. The last night on, or one with an evening in progress, cannot be switched off. RSVP off hides the RSVP tab, the Import RSVPs button and Start Evening's check-in, and the players' RSVP page says RSVP is off, as it does for a link to a night that is off.
@@ -33,6 +35,7 @@ v1.1  2026-05-25  Initial self-service RSVP page.
 <meta http-equiv="Expires" content="0">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>Extras Manager — RSVP</title>
+<link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
@@ -96,8 +99,8 @@ const FB_BASE      = 'https://bzs-golf-apps-default-rtdb.firebaseio.com';
 // answers Permission denied since the move to bzs-golf-apps (v9.10/v9.30).
 const FB_URL       = FB_BASE + '/bz-apps/extras-manager.json';
 const NIGHTS       = ['wed', 'thu', 'other'];   // the leagues a link may name
-const RSVP_VERSION = '1.6';
-const RSVP_BUILD   = '2026-12-06 08:27 AM ET';
+const RSVP_VERSION = '1.7';
+const RSVP_BUILD   = '2026-12-10 12:00 AM ET';
 const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 
 async function fetchWT(url, options = {}, ms = 10000) {

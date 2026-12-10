@@ -1,9 +1,10 @@
-const CACHE_NAME = 'extras-manager-v9.48';
+const CACHE_NAME = 'extras-manager-v9.49';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
-  './logo-home.png'
+  './logo-home.png',
+  './favicon.png'
 ];
 
 self.addEventListener('install', e => {

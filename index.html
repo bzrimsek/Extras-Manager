@@ -1,6 +1,7 @@
-<!-- Extras Manager — v9.48 | Build 2026-12-09 11:11 PM ET -->
+<!-- Extras Manager — v9.49 | Build 2026-12-10 12:00 AM ET -->
 <!--
 CHANGELOG
+// v9.49  2026-12-10  Fix: the browser tab icon was nearly invisible. The tab used the home-screen logo - dark grey on a see-through background with the words included - which shrinks to a faint smudge at 16px and vanishes on a dark tab bar. The tab now has its own icon: the golfer and his swing arc in dark green on the app's gold rounded square, readable on light and dark tab bars. The players' RSVP page uses it too, where it had none. The home-screen app icon is unchanged.
 // v9.48  2026-12-09  Fix: the season and money standings named a player by the roster only and charged a buy-in to every id on a game's list. A player deleted from the roster showed as a raw id, and an id left on the list that was never dealt was charged: on 2026-12-02 two deleted players were each charged $40 for games they did not play. The standings now count who was seated on the teams - the same rule the pot uses, from one place - and a player no longer on the roster keeps the name his game recorded, so history keeps every name.
 // v9.47  2026-12-06  Change: a round is recorded in one step. Teams now show Edit, Shuffle and Who won?; picking the winner records the round, the pot and the winner together and locks it. The separate Play step did nothing but hide Edit and Shuffle, and a round where it was skipped stayed editable - one was lost when the lineup was changed for the next round. Instead, once teams have stood five minutes, Shuffle and Edit ask "Reshuffle these teams?" or "Change the lineup?" before changing anything. The auto-update now waits for the whole round rather than only until Play. Fix: every confirmation in the app was headed "Confirm Winner"; each now has its own heading.
 // v9.46  2026-12-06  Fix: coming back to the app overwrote newer data. Every time the app came to the foreground it wrote this device's whole copy of the league over Firebase, at the same moment it read, so RSVP answers players had given and edits another manager had made since - phones among them - were erased; and a device holding an old copy could write it before its first read landed. Coming back now only reads, unless this device has an edit Firebase does not have yet, which it sends first; nothing is written before the first read; and a read never replaces a copy holding an unsent edit. A save now sends every field this device holds but only the RSVP answers it changed itself, or the whole set when it starts a new week, resets or marks everyone, so it never erases an answer it never saw. Fix: the players' RSVP page wrote the whole league back to save one answer, erasing anything a manager saved between its read and its write. It now writes only that player's answer, and his handicap or GHIN if he changed them.
@@ -81,7 +82,7 @@ v5.0  2026-05-22  (original release — no changelog recorded)
 <meta name="apple-mobile-web-app-title" content="Extras Manager">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Extras Manager</title>
-<link rel="icon" type="image/png" href="./logo-home.png">
+<link rel="icon" type="image/png" sizes="64x64" href="./favicon.png">
 <link rel="apple-touch-icon" href="./logo-home.png">
 <link rel="manifest" href="./manifest.json">
 
@@ -822,8 +823,8 @@ input:focus{border-color:var(--g500)}
 // STATE
 // ══════════════════════════════════════════════════════════
 const STORE       = 'gl_v4';
-const APP_VERSION     = '9.48';
-const BUILD_TIMESTAMP = '2026-12-09 11:11 PM ET'; // Eastern Time — hard-coded, update when deploying
+const APP_VERSION     = '9.49';
+const BUILD_TIMESTAMP = '2026-12-10 12:00 AM ET'; // Eastern Time — hard-coded, update when deploying
 const VERSION_KEY = 'gl_version';
 const OLD_KEYS = ['gl_v3', 'gl_v2', 'golfleague_v2', 'golfleague_v3'];
 
